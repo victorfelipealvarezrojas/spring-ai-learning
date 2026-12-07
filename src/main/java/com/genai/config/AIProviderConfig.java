@@ -6,6 +6,7 @@ import com.genai.chat.advisor.SystemPromptAdvisor;
 import com.genai.chat.advisor.ValidationAdvisor;
 import com.genai.rag.config.data.PgVectorStoreConfigData;
 import com.genai.rag.config.data.RagConfigData;
+import com.genai.rag.postprocessor.CitationHeaderPostProcessor;
 import com.genai.rag.postprocessor.NeighbourStitchPostProcessor;
 import com.genai.rag.preprocessor.DomainSynonymTransformer;
 import org.springframework.ai.chat.client.ChatClient;
@@ -16,6 +17,7 @@ import org.springframework.ai.chat.client.advisor.vectorstore.VectorStoreChatMem
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.ChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.google.genai.GoogleGenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -29,11 +31,13 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.Ordered;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
@@ -42,6 +46,18 @@ import java.util.Vector;
 @Configuration
 public class AIProviderConfig {
 
+    // forma de trabajar los prompts estandar
+    @Value("classpath:/templates/prompt-chat-memory-system-prompt.st")
+    private Resource promptChatMemorySystemPrompt;
+
+    @Value("${spring.ai.openai.chat.options.model-vision}")
+    private String openAIVisionModel;
+
+    /**
+     * Cliente de chat principal con OpenAI. Activo cuando {@code app.ai.provider=openai}
+     * (o cuando la propiedad no está definida). Incluye advisors de logging, guardia de
+     * seguridad, manejo de errores, prompt de sistema y validación de respuestas.
+     */
     @Bean()
     @ConditionalOnProperty(prefix = "app.ai", name = "provider", havingValue = "openai", matchIfMissing = true)
     public ChatClient openAiChatClient(
@@ -63,6 +79,20 @@ public class AIProviderConfig {
                 .build();
     }
 
+    /** Cliente de chat OpenAI configurado con el modelo de visión para procesar imágenes. */
+    @Bean("openAIAgentChatClientVision")
+    public ChatClient openAiChatClientVisions(OpenAiChatModel openAiChatModel){
+        return ChatClient.builder(openAiChatModel)
+                .defaultOptions(ChatOptions.builder()
+                        .model(openAIVisionModel))
+                .build();
+    }
+
+    /**
+     * Cliente de chat OpenAI con memoria de conversación almacenada en pgvector.
+     * Usa {@code VectorStoreChatMemoryAdvisor} con la prioridad más alta para que busque
+     * el historial antes de que intervenga cualquier otra herramienta.
+     */
     @Bean("openAiChatClientWithMemory")
     @ConditionalOnProperty(prefix = "app.ai", name = "provider", havingValue = "openai", matchIfMissing = true)
     public ChatClient openAiChatClientWithMemory(
@@ -129,11 +159,19 @@ public class AIProviderConfig {
     }
 
 
+    /**
+     * Advisor de RAG avanzado con pipeline en etapas:
+     * pre-retrieval (transformación de query con sinónimos) →
+     * retrieval (búsqueda en pgvector) →
+     * post-retrieval (expansión de contexto por vecinos + inyección de cabecera de citación) →
+     * augmentation (ContextualQueryAugmenter que rechaza preguntas sin contexto relevante).
+     */
     @Bean
     RetrievalAugmentationAdvisor ragAdvisor(@Qualifier("ragVectorStore") VectorStore vectorStore,
                                             RagConfigData ragConfigData,
                                             DomainSynonymTransformer domainSynonymTransformer,
-                                            NeighbourStitchPostProcessor neighbourStitchPostProcessor
+                                            NeighbourStitchPostProcessor neighbourStitchPostProcessor,
+                                            CitationHeaderPostProcessor citationHeaderPostProcessor
     ){
         return RetrievalAugmentationAdvisor.builder()
                 .queryTransformers(domainSynonymTransformer)
@@ -142,7 +180,10 @@ public class AIProviderConfig {
                         .topK(ragConfigData.getTopK())
                         .similarityThreshold(ragConfigData.getSimilarityThreshold())
                         .build())
-                .documentPostProcessors(neighbourStitchPostProcessor)
+                .documentPostProcessors(
+                        neighbourStitchPostProcessor,
+                        citationHeaderPostProcessor
+                )
                 .queryAugmenter(ContextualQueryAugmenter.builder()
                         .allowEmptyContext(false)
                         .build())
@@ -187,6 +228,10 @@ public class AIProviderConfig {
     }
 
 
+    /**
+     * Cliente RAG simple con {@code QuestionAnswerAdvisor} sobre {@code SimpleVectorStore}
+     * (vector store en memoria). RAG de una sola etapa, sin transformaciones adicionales.
+     */
     @Bean("OpenAIRagChatClient")
     public ChatClient OpenAIRagChatClient(
             OpenAiChatModel openAiChatModel,

@@ -3,6 +3,13 @@ server:
 app:
   ai:
     provider: openai
+  agent:
+    upload-dir: file:src/main/resources/agent-files/uploads
+    diagram-tool:
+      temperature: 0.2
+    posture-tools:
+      url: http://localhost:8083/api/posture/{id}
+      env: prod
   rag:
     force-rebuild: true
     top-k: 4
@@ -21,6 +28,8 @@ app:
       left-alignment: true
       number-of-top-text-lines-to-delete: 0
       number-of-bottom-text-lines-to-delete: 0
+    query-expander:
+      number-of-queries: 4
     synonyms:
       PTO: "paid time off"
       SSO: "single sign-on"
@@ -54,20 +63,16 @@ spring:
   spring:
     ai:
       mcp:
-        server:
-          name: posture-service-mcp
-          version: 1.0.0
+        client:
           type: SYNC
-          instructions: "este servidor ofrece servicios de análisis de la postura"
-          sse-endpoint: /sse
-          see-message-endpoint: mcp/message
-          capabilities:
-            tool: true
-            resources: false
-            prompt: false
-            completion: false
-
-
+          request-timeout: 30s
+          toolcallback:
+            enabled: true
+          see:
+            connection:
+              posture: # beans name/qualifier
+                url: http://localhost:8083
+                see-endpoint: /see
   datasource:
     url: jdbc:postgresql://localhost:5432/postgresdb
     username: postgres
@@ -82,6 +87,7 @@ spring:
       chat:
         options:
           model: gpt-5.6-luna
+          model-vision: gpt-5.6-luna
           reasoning-effort: none
     chat:
             memory:

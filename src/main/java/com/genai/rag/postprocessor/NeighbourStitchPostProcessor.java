@@ -18,8 +18,30 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Adds neighbor chunks (chunk_index ± N) for each retrieved doc, by source.
- * Assumes metadata contains: source (String), chunk_index (Number/int).
+ * Post-procesador posterior a la recuperación (post-retrieval) del pipeline RAG.
+ *
+ * <p>Amplía el contexto de cada chunk recuperado agregando sus vecinos del mismo documento
+ * fuente ({@code chunk_index ± 1..radius}), para recuperar el texto que el chunking dejó
+ * justo antes y después de un fragmento relevante.
+ *
+ * <p>Requiere en la metadata: {@code source} (String) y {@code chunk_index} (Number o
+ * String numérico).
+ *
+ * <p>Funcionamiento:
+ * <ol>
+ *   <li>Calcula los índices vecinos de cada chunk recuperado según
+ *       {@code RagConfigData#getRadius()}, sin repetir objetivos.</li>
+ *   <li>Busca cada vecino en el vector store mediante {@code filterExpression}
+ *       ({@code source} y {@code chunk_index}). La query {@code "__neighbour__"} es solo un
+ *       relleno, ya que la selección la hace el filtro. Igualmente se calcula su embedding
+ *       en cada búsqueda. Los vecinos inexistentes (índices fuera de rango) se omiten.</li>
+ *   <li>Agrega los vecinos al final de la lista, después de los chunks recuperados
+ *       (no quedan junto al chunk que los originó).</li>
+ *   <li>Elimina duplicados por {@code source#chunk_index} conservando la primera aparición.</li>
+ * </ol>
+ *
+ * <p>No concatena textos: devuelve documentos separados. Tampoco expande recursivamente
+ * los vecinos de los vecinos.
  */
     @Component
     public class NeighbourStitchPostProcessor implements DocumentPostProcessor {
